@@ -1,5 +1,6 @@
 const { RTCPeerConnection } = require('werift')
 const { resolveTurnRedirects } = require('./turnRedirect')
+const debug = require('debug')('nethernet')
 
 class WeriftPeerConnection extends RTCPeerConnection {
   createDataChannel (label, options) {
@@ -28,6 +29,24 @@ class WeriftPeerConnection extends RTCPeerConnection {
       for (const ice of this.iceTransports) ice.connection.stunServer = undefined
     }
     return super.setLocalDescription(description)
+  }
+
+  async gatherCandidates () {
+    // Werift waits for every STUN/TURN request before starting connectivity
+    // checks. Answers can trickle later candidates; HTTP offers still need all.
+    const gathering = super.gatherCandidates()
+    if (this.localDescription?.type !== 'answer') return gathering
+    let timer
+    try {
+      await Promise.race([gathering, new Promise(resolve => {
+        timer = setTimeout(() => {
+          debug('Sending answer while ICE gathering continues')
+          resolve()
+        }, 500)
+      })])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   close () {
