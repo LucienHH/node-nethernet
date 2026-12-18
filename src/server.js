@@ -43,6 +43,7 @@ class Server extends EventEmitter {
     this.networkId = options.networkId ?? getRandomUint64()
     this.credentials = normalizeIceServers(options.credentials ?? options.iceServers)
     this.acceptTimeoutMs = options.acceptTimeoutMs ?? DEFAULT_ACCEPT_TIMEOUT_MS
+    this.negotiationTimeoutMs = options.negotiationTimeoutMs ?? 15_000
 
     this.connections = new Map()
     this.routes = new Map()
@@ -62,6 +63,7 @@ class Server extends EventEmitter {
   handleConnectionClosed (connection, reason = 'disconnected') {
     if (this.connections.get(connection.address) !== connection) return
     this.clearAcceptTimeout(connection.address)
+    connection.finishNegotiation?.()
     this.connections.delete(connection.address)
     this.routes.delete(connection.routeKey)
     this.emit('closeConnection', connection.address, reason)
@@ -174,10 +176,10 @@ class Server extends EventEmitter {
     }
     connection.earlyPackets = []
     const registeredChannels = new Set()
-    let hasEmittedOpen = false
+    connection.opened = false
 
     const emitOpenConnection = () => {
-      if (connection.closed || hasEmittedOpen || connection.reliable?.readyState !== 'open' || connection.unreliable?.readyState !== 'open') {
+      if (connection.closed || connection.opened || connection.reliable?.readyState !== 'open' || connection.unreliable?.readyState !== 'open') {
         return
       }
 
@@ -186,7 +188,8 @@ class Server extends EventEmitter {
       }
 
       this.clearAcceptTimeout(connection.address)
-      hasEmittedOpen = true
+      connection.opened = true
+      connection.finishNegotiation?.()
       this.emit('openConnection', connection)
       while (!connection.closed && connection.earlyPackets.length) {
         this.emit('encapsulated', connection.earlyPackets.shift(), connection.address)
@@ -261,6 +264,26 @@ class Server extends EventEmitter {
       }
     }
 
+    // A backend or signalling callback may never settle, even after peer close.
+    const finished = Promise.withResolvers()
+    connection.finishNegotiation = finished.resolve
+    if (this.negotiationTimeoutMs > 0) {
+      connection.negotiationTimer = setTimeout(() => {
+        this.signalError(respond, signal, ErrorCode.NegotiationTimeout)
+        connection.close(`connecterror:${ErrorCode.NegotiationTimeout}`)
+      }, this.negotiationTimeoutMs)
+    }
+    try {
+      await Promise.race([this.negotiate(connection, signal, respond), finished.promise])
+    } finally {
+      clearTimeout(connection.negotiationTimer)
+      connection.negotiationTimer = null
+      connection.finishNegotiation = null
+    }
+  }
+
+  async negotiate (connection, signal, respond) {
+    const { rtcConnection } = connection
     try {
       const offer = { type: 'offer', sdp: signal.data }
       await rtcConnection.setRemoteDescription(offer)
@@ -313,7 +336,8 @@ class Server extends EventEmitter {
         new SignalStructure(SignalType.ConnectResponse, signal.connectionId, rtcConnection.localDescription.sdp, signal.networkId)
       )
       if (connection.closed) return
-      if (!hasEmittedOpen) this.armAcceptTimeout(connection, signal, respond)
+      clearTimeout(connection.negotiationTimer)
+      if (!connection.opened) this.armAcceptTimeout(connection, signal, respond)
       await connection.localCandidates.flush()
     } catch (err) {
       if (connection.closed) return

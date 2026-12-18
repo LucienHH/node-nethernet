@@ -1,6 +1,6 @@
 /* eslint-env mocha */
 const assert = require('node:assert/strict')
-const { Server, SignalStructure, SignalType } = require('nethernet')
+const { ErrorCode, Server, SignalStructure, SignalType } = require('nethernet')
 
 class Peer {
   candidates = []
@@ -20,6 +20,33 @@ describe('server negotiation', () => {
     server.webrtc = { RTCPeerConnection: PeerClass }
   }
   afterEach(() => server.close())
+
+  it('expires a stalled offer and ignores late SDP completion', async () => {
+    const remote = Promise.withResolvers()
+    setup({ negotiationTimeoutMs: 20 }, class extends Peer {
+      setRemoteDescription () { return remote.promise }
+    })
+    const replies = []
+    await server.handleOffer(offer(1n), signal => replies.push(signal))
+    assert.equal(server.connections.size, 0)
+    assert.equal(server.acceptTimeouts.size, 0)
+    remote.resolve()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(replies.map(s => s.data), [String(ErrorCode.NegotiationTimeout)])
+  })
+
+  it('settles a stalled answer on shutdown even with timeouts disabled', async () => {
+    setup({ negotiationTimeoutMs: 0 })
+    const sending = Promise.withResolvers()
+    const accepting = server.handleOffer(offer(1n), () => {
+      sending.resolve()
+      return new Promise(() => {})
+    })
+    await sending.promise
+    server.close()
+    await accepting
+    assert.equal(server.connections.size, 0)
+  })
 
   it('routes candidates and errors by network and connection ID', async () => {
     setup()

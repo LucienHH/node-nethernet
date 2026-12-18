@@ -66,8 +66,9 @@ Client options:
 - `inactivityTimeoutMs`: defaults to 5000; bounds connection establishment after the answer,
   not application inactivity once connected.
 
-`new Server(options?)` accepts `networkId`, the same ICE options, and
-`acceptTimeoutMs` (default 5000) for waiting for connection establishment after an answer.
+`new Server(options?)` accepts `networkId`, the same ICE options, and two timeouts:
+`negotiationTimeoutMs` (default 15000) for processing an offer and sending the answer,
+and `acceptTimeoutMs` (default 5000) for connection establishment after the answer.
 A timeout value of zero or less disables that timeout.
 
 Negotiation failures produce a `disconnect` reason of `connecterror:<ErrorCode>`.

@@ -61,6 +61,7 @@ declare module 'nethernet' {
     credentials?: (string | IceServer)[];
     iceServers?: (string | IceServer)[];
     acceptTimeoutMs?: number;
+    negotiationTimeoutMs?: number;
   }
 
   export interface ServerEvents {
@@ -74,6 +75,7 @@ declare module 'nethernet' {
     options: ServerOptions;
     credentials: IceServer[];
     acceptTimeoutMs: number;
+    negotiationTimeoutMs: number;
     networkId: bigint;
     connections: Map<bigint, Connection>;
     acceptTimeouts: Map<bigint, NodeJS.Timeout>;
