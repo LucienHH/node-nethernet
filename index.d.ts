@@ -32,7 +32,6 @@ declare module 'nethernet' {
     address: bigint;
     connectionId: bigint;
     networkId?: bigint;
-    senderId?: string;
     rtcConnection: RTCPeerConnectionLike;
     reliable: RTCDataChannelLike | null;
     unreliable: RTCDataChannelLike | null;
@@ -84,7 +83,7 @@ declare module 'nethernet' {
     deserializer: any;
 
     constructor(options?: ServerOptions);
-    getConnection(signal: Pick<SignalStructure, 'connectionId' | 'networkId' | 'senderId'>): Connection | undefined;
+    getConnection(signal: Pick<SignalStructure, 'connectionId' | 'networkId'>): Connection | undefined;
     handleConnectError(signal: SignalStructure): void;
     handleCandidate(signal: SignalStructure, respond?: (signal: SignalStructure) => void): Promise<void>;
     handleOffer(signal: SignalStructure, respond: (signal: SignalStructure) => void, credentials?: (string | IceServer)[]): Promise<void>;
@@ -228,8 +227,6 @@ declare module 'nethernet' {
   }
 
   export class SignalStructure {
-    /** Optional transport-specific sender scope, never serialized. */
-    senderId?: string;
     type: SignalType;
     connectionId: bigint;
     data: string;

@@ -29,7 +29,7 @@ function isExpectedDataChannel (channel) {
 }
 
 function routeKey (signal) {
-  return JSON.stringify([signal.networkId?.toString(), signal.senderId, signal.connectionId.toString()])
+  return `${signal.networkId ?? ''}:${signal.connectionId}`
 }
 
 class Server extends EventEmitter {
@@ -168,7 +168,6 @@ class Server extends EventEmitter {
     const connection = new Connection(this, address, rtcConnection)
     connection.connectionId = signal.connectionId
     connection.networkId = signal.networkId
-    connection.senderId = signal.senderId
     connection.routeKey = key
     for (const candidate of pending) {
       connection.remoteCandidates.push(() => rtcConnection.addIceCandidate(candidate))

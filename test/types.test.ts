@@ -32,7 +32,6 @@ const connectResult: void = client.connect()
 const signal = new SignalStructure(SignalType.ConnectError, client.connectionId, String(ErrorCode.CandidateAdd), server.networkId)
 
 client.handleSignal(signal)
-signal.senderId = 'sender'
 server.getConnection(signal)?.connectionId.toString()
 server.handleConnectError(signal)
 void server.handleCandidate(signal, response => response.toString())

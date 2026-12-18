@@ -88,11 +88,14 @@ to the sender's network ID when delivering an incoming signal. Preserve `connect
 
 On a server, route `ConnectRequest` to `server.handleOffer(signal, respond)` and
 `CandidateAdd` to `server.handleCandidate(signal, respond)`. Route `ConnectError` to
-`server.connections.get(signal.connectionId)?.close('connecterror:' + signal.data)`.
-The `respond` callback must deliver responses to the client through your transport.
-Await these asynchronous handlers and handle transport errors. Deliver the SDP
-offer/answer before their ICE candidates; arbitrary signalling reordering is not
-currently supported. A server used only for external signalling need not call `listen()`.
+`server.handleConnectError(signal)`. Use `server.getConnection(signal)` to look up
+a peer by network ID and connection ID. Two networks may reuse the same wire ID
+(`connection.connectionId`), so `server.connections` and server events use a
+local `connection.address` that may be negative in case of a collision.
+
+Return the delivery promise from asynchronous `respond` and `client.signalHandler`
+callbacks so ICE candidates follow the corresponding SDP. A server used only for
+external signalling need not call `listen()`.
 
 ## WebRTC API and validation
 
