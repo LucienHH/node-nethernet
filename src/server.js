@@ -44,6 +44,11 @@ class Server extends EventEmitter {
     this.credentials = normalizeIceServers(options.credentials ?? options.iceServers)
     this.acceptTimeoutMs = options.acceptTimeoutMs ?? DEFAULT_ACCEPT_TIMEOUT_MS
     this.negotiationTimeoutMs = options.negotiationTimeoutMs ?? 15_000
+    this.maxPendingConnections = options.maxPendingConnections ?? 64
+    if (!Number.isSafeInteger(this.maxPendingConnections) || this.maxPendingConnections < 1) {
+      throw new RangeError('maxPendingConnections must be a positive integer')
+    }
+    this.pendingConnections = new Set()
 
     this.connections = new Map()
     this.routes = new Map()
@@ -63,6 +68,7 @@ class Server extends EventEmitter {
   handleConnectionClosed (connection, reason = 'disconnected') {
     if (this.connections.get(connection.address) !== connection) return
     this.clearAcceptTimeout(connection.address)
+    this.pendingConnections.delete(connection)
     connection.finishNegotiation?.()
     this.connections.delete(connection.address)
     this.routes.delete(connection.routeKey)
@@ -156,6 +162,10 @@ class Server extends EventEmitter {
     if (this._closed || this.getConnection(signal)) return
     const key = routeKey(signal)
     const pending = this.takePendingCandidates(key)
+    if (this.pendingConnections.size >= this.maxPendingConnections) {
+      this.signalError(respond, signal, ErrorCode.IncomingConnectionIgnored)
+      return
+    }
     let rtcConnection
     try {
       rtcConnection = new this.webrtc.RTCPeerConnection({ iceServers: validateIceServers(normalizeIceServers(credentials)) })
@@ -189,6 +199,7 @@ class Server extends EventEmitter {
 
       this.clearAcceptTimeout(connection.address)
       connection.opened = true
+      this.pendingConnections.delete(connection)
       connection.finishNegotiation?.()
       this.emit('openConnection', connection)
       while (!connection.closed && connection.earlyPackets.length) {
@@ -200,6 +211,7 @@ class Server extends EventEmitter {
 
     connection.checkOpen = emitOpenConnection
     this.connections.set(address, connection)
+    this.pendingConnections.add(connection)
     this.routes.set(connection.routeKey, connection)
 
     debug('Received offer', signal.connectionId)

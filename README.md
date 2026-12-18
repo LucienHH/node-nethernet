@@ -70,6 +70,8 @@ Client options:
 `negotiationTimeoutMs` (default 15000) for processing an offer and sending the answer,
 and `acceptTimeoutMs` (default 5000) for connection establishment after the answer.
 A timeout value of zero or less disables that timeout.
+`maxPendingConnections` (default 64) limits peers waiting for negotiation or
+channel opening. Established connections do not count towards the limit.
 
 Negotiation failures produce a `disconnect` reason of `connecterror:<ErrorCode>`.
 Local offer/configuration errors also reach an attached `error` listener; without

@@ -21,6 +21,28 @@ describe('server negotiation', () => {
   }
   afterEach(() => server.close())
 
+  it('limits pending peers and releases capacity on open and close', async () => {
+    setup({ maxPendingConnections: 1 })
+    const replies = []
+    const respond = signal => replies.push(signal.data)
+    const accepting = server.handleOffer(offer(1n), respond)
+    await server.handleOffer(offer(2n), respond)
+    await accepting
+    await server.handleOffer(offer(2n), respond)
+    const ignored = String(ErrorCode.IncomingConnectionIgnored)
+    assert.deepEqual(replies, [ignored, 'answer', ignored])
+    const first = server.getConnection(offer(1n))
+    first.rtcConnection.connectionState = 'connected'
+    for (const label of ['ReliableDataChannel', 'UnreliableDataChannel']) {
+      first.rtcConnection.ondatachannel({ channel: { label, readyState: 'open', close () {} } })
+    }
+    await server.handleOffer(offer(2n), respond)
+    server.getConnection(offer(2n)).close()
+    await server.handleOffer(offer(3n), respond)
+    assert.equal(server.connections.size, 2)
+    assert.deepEqual(replies.slice(-2), ['answer', 'answer'])
+  })
+
   it('expires a stalled offer and ignores late SDP completion', async () => {
     const remote = Promise.withResolvers()
     setup({ negotiationTimeoutMs: 20 }, class extends Peer {
