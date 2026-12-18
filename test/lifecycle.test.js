@@ -61,6 +61,29 @@ describe('lifecycle', function () {
     assert.throws(() => conn.send(Buffer.from('late')), /closed/)
   })
 
+  it('rejects new writes while pending reliable data drains', async () => {
+    let closed = 0
+    const conn = new Connection({}, 1n, { close: () => { closed++ } })
+    const channel = { readyState: 'open', bufferedAmount: 12, close () {} }
+    conn.setChannels(channel)
+    conn.close()
+    assert.throws(() => conn.send('late'), /closed/)
+    assert.equal(closed, 0)
+    channel.bufferedAmount = 0
+    await new Promise(resolve => setTimeout(resolve, 30))
+    assert.equal(closed, 1)
+  })
+
+  it('bounds the wait for unacknowledged data', async () => {
+    const closed = Promise.withResolvers()
+    const conn = new Connection({}, 1n, { hasPendingData: true, close: closed.resolve })
+    conn.setChannels({ readyState: 'open', bufferedAmount: 0, close () {} })
+    conn.close()
+    assert.ok(conn.drainTimer)
+    await closed.promise
+    assert.equal(conn.drainTimer, null)
+  })
+
   it('exits naturally after repeated offer cancellation without forced process exit', () => {
     execFileSync(process.execPath, ['-e', `
       const { Client } = require('./')
@@ -117,7 +140,10 @@ describe('lifecycle', function () {
         await inbound
         await outbound
         const disconnected = once(client, 'disconnect')
+        const finalPacket = once(client, 'encapsulated')
+        remote.send('last packet')
         remote.close()
+        assert.equal((await finalPacket)[0].toString(), 'last packet')
         await disconnected
         await connection.rtcConnection.close()
         assert.equal(connection.rtcConnection.connectionState, 'closed')

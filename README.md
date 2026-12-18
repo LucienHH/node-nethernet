@@ -82,6 +82,10 @@ discovery sockets, timers, and peer resources, including after a failed attempt.
 `close()` is idempotent and works before `connect()`/`listen()`. Explicitly closed
 clients and servers cannot be reused; create a new instance.
 
+`connection.close()` stops accepting writes immediately. An open reliable channel
+gets up to 500 ms to drain buffered data before transport shutdown. This is a
+best-effort flush and does not guarantee delivery to the receiving application.
+
 ## External signalling
 
 Assign `client.signalHandler` before `connect()` to send signals through your own

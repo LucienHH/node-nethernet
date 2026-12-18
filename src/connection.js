@@ -2,6 +2,7 @@ const debug = require('debug')('nethernet')
 const { CandidateQueue } = require('./signalling/candidates')
 
 const MAX_MESSAGE_SIZE = 10_000
+const CLOSE_DRAIN_MS = 500
 
 class Connection {
   constructor (nethernet, address, rtcConnection) {
@@ -141,10 +142,15 @@ class Connection {
   }
 
   notifyClosed (reason = 'disconnected') {
-    this.close(reason)
+    if (this.drainTimer) return this.closeTransport()
+    this.finishClose(reason, false)
   }
 
   close (reason = 'closed') {
+    this.finishClose(reason, true)
+  }
+
+  finishClose (reason, drain) {
     if (this.closed) return
     this.closed = true
     this.buf = null
@@ -154,6 +160,25 @@ class Connection {
     this.remoteCandidates.clear()
     this.localCandidates.clear()
 
+    if (drain && this.hasPendingData()) {
+      const deadline = performance.now() + CLOSE_DRAIN_MS
+      this.drainTimer = setInterval(() => {
+        if (!this.hasPendingData() || performance.now() >= deadline) this.closeTransport()
+      }, 10)
+    } else {
+      this.closeTransport()
+    }
+    this.nethernet.handleConnectionClosed?.(this, reason)
+  }
+
+  hasPendingData () {
+    return this.reliable?.readyState === 'open' &&
+      (this.reliable.bufferedAmount > 0 || this.rtcConnection?.hasPendingData)
+  }
+
+  closeTransport () {
+    clearInterval(this.drainTimer)
+    this.drainTimer = null
     if (this.reliable) {
       this.reliable.close()
     }
@@ -163,7 +188,6 @@ class Connection {
     if (this.rtcConnection) {
       this.rtcConnection.close()
     }
-    this.nethernet.handleConnectionClosed?.(this, reason)
   }
 }
 

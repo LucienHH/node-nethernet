@@ -54,6 +54,12 @@ class WeriftPeerConnection extends RTCPeerConnection {
     }
   }
 
+  get hasPendingData () {
+    // Werift clears bufferedAmount when SCTP accepts the data, before ACKs.
+    const sctp = this.sctp?.sctp
+    return sctp?.flightSize > 0 || sctp?.outboundQueue.length > 0
+  }
+
   close () {
     // Werift 0.24.4 closes DTLS before SCTP, preventing the SCTP abort from
     // reaching the remote peer. Stop SCTP while its transport is still open.
