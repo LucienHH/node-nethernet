@@ -179,8 +179,10 @@ describe('signalling', function () {
     const server = new Server({ networkId: 11n })
     let closeReason = null
 
-    server.connections.set(7n, {
+    server.getConnection = signal => ({
       close: (reason) => {
+        assert.equal(signal.connectionId, 7n)
+        assert.equal(signal.networkId, 13n)
         closeReason = reason
       }
     })

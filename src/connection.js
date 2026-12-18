@@ -1,4 +1,5 @@
 const debug = require('debug')('nethernet')
+const { CandidateQueue } = require('./signalling/candidates')
 
 const MAX_MESSAGE_SIZE = 10_000
 
@@ -6,12 +7,16 @@ class Connection {
   constructor (nethernet, address, rtcConnection) {
     this.nethernet = nethernet
     this.address = address
+    this.connectionId = address
     this.rtcConnection = rtcConnection
     this.reliable = null
     this.unreliable = null
     this.promisedSegments = 0
     this.buf = null
     this.sendQueue = []
+    this.remoteCandidates = new CandidateQueue()
+    this.localCandidates = new CandidateQueue()
+    this.earlyBytes = 0
     this.closed = false
   }
 
@@ -25,6 +30,7 @@ class Connection {
 
       this.reliable.onopen = () => {
         this.flushQueue()
+        this.checkOpen?.()
       }
 
       this.reliable.onclose = () => {
@@ -38,6 +44,7 @@ class Connection {
 
     if (unreliable) {
       this.unreliable = unreliable
+      this.unreliable.onopen = () => this.checkOpen?.()
 
       this.unreliable.onclose = () => {
         this.notifyClosed('disconnected')
@@ -50,6 +57,7 @@ class Connection {
   }
 
   handleMessage (data) {
+    if (this.closed) return
     if (!(data instanceof Buffer)) {
       data = Buffer.from(data)
     }
@@ -66,6 +74,10 @@ class Connection {
       throw new Error(`Invalid promised segments: expected ${this.promisedSegments - 1}, got ${segments}`)
     }
 
+    if (this.earlyPackets && (this.earlyPackets.length >= 64 || this.earlyBytes + data.length > 256 * 1024)) {
+      return this.close('earlypacketoverflow')
+    }
+    if (this.earlyPackets) this.earlyBytes += data.length
     this.promisedSegments = segments
     this.buf = this.buf ? Buffer.concat([this.buf, data]) : data
 
@@ -73,8 +85,10 @@ class Connection {
       return
     }
 
-    this.nethernet.emit('encapsulated', this.buf, this.address)
+    const packet = this.buf
     this.buf = null
+    if (this.earlyPackets) this.earlyPackets.push(Buffer.from(packet))
+    else this.nethernet.emit('encapsulated', packet, this.address)
   }
 
   send (data) {
@@ -135,6 +149,10 @@ class Connection {
     this.closed = true
     this.buf = null
     this.sendQueue.length = 0
+    this.earlyPackets = null
+    this.earlyBytes = 0
+    this.remoteCandidates.clear()
+    this.localCandidates.clear()
 
     if (this.reliable) {
       this.reliable.close()
