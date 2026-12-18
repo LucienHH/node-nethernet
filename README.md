@@ -119,8 +119,10 @@ native backend and falls back to Werift only if loading fails. The default remai
 Werift even when the native package is installed. Negotiation errors do not switch
 backends or retry a connection through another implementation.
 
-Werift's `setLocalDescription()` waits for ICE gathering. NetherNet sends the
-resulting SDP with its gathered candidates, in addition to candidate signals.
+Werift clients wait for complete ICE gathering before sending offers. Werift
+servers wait up to `answerGatherTimeoutMs` (default 500) before answering and
+send later candidates separately. Set it to `0` to answer immediately or `-1`
+to wait for complete gathering within the negotiation timeout.
 Backend-specific compatibility handling is isolated in `src/werift/`.
 For Werift clients, IPv4 UDP `turn:` URLs are probed for the Realm gateway's
 `300 Try Alternate` redirect before creating the peer. Each probe waits at most

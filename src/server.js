@@ -44,6 +44,10 @@ class Server extends EventEmitter {
     this.credentials = normalizeIceServers(options.credentials ?? options.iceServers)
     this.acceptTimeoutMs = options.acceptTimeoutMs ?? DEFAULT_ACCEPT_TIMEOUT_MS
     this.negotiationTimeoutMs = options.negotiationTimeoutMs ?? 15_000
+    if (options.answerGatherTimeoutMs !== undefined && (!Number.isInteger(options.answerGatherTimeoutMs) ||
+      options.answerGatherTimeoutMs < -1 || options.answerGatherTimeoutMs > 2147483647)) {
+      throw new RangeError('answerGatherTimeoutMs must be -1 or a non-negative timer duration')
+    }
     this.maxPendingConnections = options.maxPendingConnections ?? 64
     if (!Number.isSafeInteger(this.maxPendingConnections) || this.maxPendingConnections < 1) {
       throw new RangeError('maxPendingConnections must be a positive integer')
@@ -168,7 +172,8 @@ class Server extends EventEmitter {
     }
     let rtcConnection
     try {
-      rtcConnection = new this.webrtc.RTCPeerConnection({ iceServers: validateIceServers(normalizeIceServers(credentials)) })
+      const iceServers = validateIceServers(normalizeIceServers(credentials))
+      rtcConnection = new this.webrtc.RTCPeerConnection({ iceServers, answerGatherTimeoutMs: this.options.answerGatherTimeoutMs })
     } catch (err) {
       debug('Failed to create RTCPeerConnection:', err)
       this.signalError(respond, signal, ErrorCode.FailedToCreatePeerConnection)

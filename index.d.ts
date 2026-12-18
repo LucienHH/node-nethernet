@@ -63,6 +63,8 @@ declare module 'nethernet' {
     acceptTimeoutMs?: number;
     negotiationTimeoutMs?: number;
     maxPendingConnections?: number;
+    /** Werift only. Default 500 ms; 0 for immediate trickle, -1 for complete gathering. */
+    answerGatherTimeoutMs?: number;
   }
 
   export interface ServerEvents {

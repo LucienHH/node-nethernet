@@ -1,6 +1,6 @@
 /* eslint-env mocha */
 const assert = require('node:assert/strict')
-const { ErrorCode, Server, SignalStructure, SignalType } = require('nethernet')
+const { Client, ErrorCode, Server, SignalStructure, SignalType } = require('nethernet')
 
 class Peer {
   candidates = []
@@ -19,7 +19,51 @@ describe('server negotiation', () => {
     server = new Server(options)
     server.webrtc = { RTCPeerConnection: PeerClass }
   }
-  afterEach(() => server.close())
+  afterEach(() => server?.close())
+
+  for (const timeout of [0, -1]) {
+    it(`honours answerGatherTimeoutMs=${timeout} during slow ICE gathering`, async () => {
+      server = new Server({ answerGatherTimeoutMs: timeout })
+      const client = new Client(1n, '127.0.0.1')
+      const started = Promise.withResolvers()
+      const finish = Promise.withResolvers()
+      const Backend = server.webrtc.RTCPeerConnection
+      server.webrtc = {
+        RTCPeerConnection: class extends Backend {
+          constructor (options) {
+            super(options)
+            const gather = this.secureManager.gatherCandidates.bind(this.secureManager)
+            this.secureManager.gatherCandidates = async (...args) => {
+              await gather(...args)
+              started.resolve()
+              await finish.promise
+            }
+          }
+        }
+      }
+      const sent = []
+      client.signalHandler = signal => {
+        if (signal.type === SignalType.ConnectRequest) {
+          return server.handleOffer(signal, reply => sent.push(reply.type))
+        }
+      }
+      try {
+        const offering = client.createOffer()
+        await started.promise
+        if (timeout === -1) {
+          await new Promise(resolve => setTimeout(resolve, 550))
+          assert.deepEqual(sent, [])
+          finish.resolve()
+        }
+        await offering
+        assert.equal(sent[0], SignalType.ConnectResponse)
+        assert.ok(sent.includes(SignalType.CandidateAdd))
+      } finally {
+        finish.resolve()
+        client.close()
+      }
+    })
+  }
 
   it('limits pending peers and releases capacity on open and close', async () => {
     setup({ maxPendingConnections: 1 })

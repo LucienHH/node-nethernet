@@ -3,6 +3,11 @@ const { resolveTurnRedirects } = require('./turnRedirect')
 const debug = require('debug')('nethernet')
 
 class WeriftPeerConnection extends RTCPeerConnection {
+  constructor ({ answerGatherTimeoutMs = 500, ...options } = {}) {
+    super(options)
+    this.answerGatherTimeoutMs = answerGatherTimeoutMs
+  }
+
   createDataChannel (label, options) {
     const channel = super.createDataChannel(label, options)
     // Werift 0.24.4 overwrites DCEP's unordered bit when maxRetransmits is set.
@@ -35,14 +40,14 @@ class WeriftPeerConnection extends RTCPeerConnection {
     // Werift waits for every STUN/TURN request before starting connectivity
     // checks. Answers can trickle later candidates; HTTP offers still need all.
     const gathering = super.gatherCandidates()
-    if (this.localDescription?.type !== 'answer') return gathering
+    if (this.localDescription?.type !== 'answer' || this.answerGatherTimeoutMs < 0) return gathering
     let timer
     try {
       await Promise.race([gathering, new Promise(resolve => {
         timer = setTimeout(() => {
           debug('Sending answer while ICE gathering continues')
           resolve()
-        }, 500)
+        }, this.answerGatherTimeoutMs)
       })])
     } finally {
       clearTimeout(timer)
