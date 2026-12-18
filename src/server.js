@@ -28,6 +28,10 @@ function isExpectedDataChannel (channel) {
   return Object.hasOwn(EXPECTED_CHANNELS, channel.label)
 }
 
+function routeKey (signal) {
+  return JSON.stringify([signal.networkId?.toString(), signal.senderId, signal.connectionId.toString()])
+}
+
 class Server extends EventEmitter {
   constructor (options = {}) {
     super()
@@ -41,6 +45,9 @@ class Server extends EventEmitter {
     this.acceptTimeoutMs = options.acceptTimeoutMs ?? DEFAULT_ACCEPT_TIMEOUT_MS
 
     this.connections = new Map()
+    this.routes = new Map()
+    this.pendingCandidates = new Map()
+    this.nextAddress = -1n
     this.acceptTimeouts = new Map()
     this._closed = false
 
@@ -48,10 +55,15 @@ class Server extends EventEmitter {
     this.deserializer = createDeserializer()
   }
 
+  getConnection (signal) {
+    return this.routes.get(routeKey(signal))
+  }
+
   handleConnectionClosed (connection, reason = 'disconnected') {
     if (this.connections.get(connection.address) !== connection) return
     this.clearAcceptTimeout(connection.address)
     this.connections.delete(connection.address)
+    this.routes.delete(connection.routeKey)
     this.emit('closeConnection', connection.address, reason)
   }
 
@@ -79,11 +91,7 @@ class Server extends EventEmitter {
         return
       }
 
-      try {
-        this.signalError(respond, signal, ErrorCode.NegotiationTimeoutWaitingForAccept)
-      } catch (err) {
-        debug('Failed to signal accept timeout:', err)
-      }
+      this.signalError(respond, signal, ErrorCode.NegotiationTimeoutWaitingForAccept)
 
       connection.close(`connecterror:${ErrorCode.NegotiationTimeoutWaitingForAccept}`)
     }, this.acceptTimeoutMs)
@@ -91,32 +99,61 @@ class Server extends EventEmitter {
     this.acceptTimeouts.set(connection.address, acceptTimeout)
   }
 
-  signalError (respond, signal, code) {
-    respond(new SignalStructure(SignalType.ConnectError, signal.connectionId, String(code), signal.networkId))
+  async signalError (respond, signal, code) {
+    try {
+      await respond(new SignalStructure(SignalType.ConnectError, signal.connectionId, String(code), signal.networkId))
+    } catch (err) {
+      debug('Failed to signal error:', err)
+    }
+  }
+
+  takePendingCandidates (key) {
+    const pending = this.pendingCandidates.get(key)
+    if (!pending) return []
+    clearTimeout(pending.timer)
+    this.pendingCandidates.delete(key)
+    return pending.candidates
+  }
+
+  handleConnectError (signal) {
+    this.takePendingCandidates(routeKey(signal))
+    this.getConnection(signal)?.close(`connecterror:${signal.data}`)
   }
 
   async handleCandidate (signal, respond) {
-    const conn = this.connections.get(signal.connectionId)
-
-    if (conn) {
-      try {
-        const candidate = { candidate: signal.data, sdpMid: '0', sdpMLineIndex: 0 }
-        await conn.rtcConnection.addIceCandidate(candidate)
-        debug('Added remote ICE candidate')
-      } catch (err) {
-        debug('Failed to add remote candidate:', err)
-        conn.close('candidateaddfailed')
-        if (respond) {
-          this.signalError(respond, signal, ErrorCode.CandidateAdd)
-        }
+    if (this._closed) return
+    const conn = this.getConnection(signal)
+    const candidate = { candidate: signal.data, sdpMid: '0', sdpMLineIndex: 0 }
+    if (!conn) {
+      // UDP can reorder messages; external transports may still be verifying the offer.
+      if (signal.data.length > 4096) return
+      const key = routeKey(signal)
+      let pending = this.pendingCandidates.get(key)
+      if (!pending) {
+        if (this.pendingCandidates.size >= 64) return
+        const timer = setTimeout(() => this.pendingCandidates.delete(key), 5000)
+        timer.unref()
+        pending = { candidates: [], timer }
+        this.pendingCandidates.set(key, pending)
       }
-    } else {
-      debug('Connection not found', signal.connectionId)
+      if (pending.candidates.length < 64) pending.candidates.push(candidate)
+      return
+    }
+
+    try {
+      await conn.remoteCandidates.push(() => conn.rtcConnection.addIceCandidate(candidate))
+    } catch (err) {
+      if (conn.closed) return
+      debug('Failed to add remote candidate:', err)
+      conn.close('candidateaddfailed')
+      if (respond) this.signalError(respond, signal, ErrorCode.CandidateAdd)
     }
   }
 
   async handleOffer (signal, respond, credentials = this.credentials) {
-    if (this._closed || this.connections.has(signal.connectionId)) return
+    if (this._closed || this.getConnection(signal)) return
+    const key = routeKey(signal)
+    const pending = this.takePendingCandidates(key)
     let rtcConnection
     try {
       rtcConnection = new this.webrtc.RTCPeerConnection({ iceServers: validateIceServers(normalizeIceServers(credentials)) })
@@ -126,12 +163,22 @@ class Server extends EventEmitter {
       return
     }
 
-    const connection = new Connection(this, signal.connectionId, rtcConnection)
+    // Wire IDs are unsigned and scoped to a sender. Keep local event addresses unique.
+    const address = signal.connectionId < 0n || this.connections.has(signal.connectionId) ? this.nextAddress-- : signal.connectionId
+    const connection = new Connection(this, address, rtcConnection)
+    connection.connectionId = signal.connectionId
+    connection.networkId = signal.networkId
+    connection.senderId = signal.senderId
+    connection.routeKey = key
+    for (const candidate of pending) {
+      connection.remoteCandidates.push(() => rtcConnection.addIceCandidate(candidate))
+    }
+    connection.earlyPackets = []
     const registeredChannels = new Set()
     let hasEmittedOpen = false
 
     const emitOpenConnection = () => {
-      if (hasEmittedOpen || registeredChannels.size !== Object.keys(EXPECTED_CHANNELS).length) {
+      if (connection.closed || hasEmittedOpen || connection.reliable?.readyState !== 'open' || connection.unreliable?.readyState !== 'open') {
         return
       }
 
@@ -142,18 +189,30 @@ class Server extends EventEmitter {
       this.clearAcceptTimeout(connection.address)
       hasEmittedOpen = true
       this.emit('openConnection', connection)
+      while (!connection.closed && connection.earlyPackets.length) {
+        this.emit('encapsulated', connection.earlyPackets.shift(), connection.address)
+      }
+      connection.earlyPackets = null
+      connection.earlyBytes = 0
     }
 
-    this.connections.set(signal.connectionId, connection)
+    connection.checkOpen = emitOpenConnection
+    this.connections.set(address, connection)
+    this.routes.set(connection.routeKey, connection)
 
     debug('Received offer', signal.connectionId)
 
-    rtcConnection.onicecandidate = (event) => {
-      if (event.candidate) {
+    rtcConnection.onicecandidate = async (event) => {
+      if (event.candidate && !connection.closed) {
         debug('Sending ICE candidate to client')
         const signalStruct = new SignalStructure(SignalType.CandidateAdd, signal.connectionId, event.candidate.candidate, signal.networkId)
 
-        respond(signalStruct)
+        try {
+          await connection.localCandidates.push(() => respond(signalStruct))
+        } catch (err) {
+          debug('Failed to signal candidate:', err)
+          connection.close('signalingfailed')
+        }
       }
     }
 
@@ -216,6 +275,16 @@ class Server extends EventEmitter {
       return
     }
 
+    try {
+      await connection.remoteCandidates.flush()
+      if (connection.closed) return
+    } catch (err) {
+      if (connection.closed) return
+      this.signalError(respond, signal, ErrorCode.CandidateAdd)
+      connection.close('candidateaddfailed')
+      return
+    }
+
     let answer
     try {
       answer = await rtcConnection.createAnswer()
@@ -241,11 +310,14 @@ class Server extends EventEmitter {
     }
 
     try {
-      respond(
+      await respond(
         new SignalStructure(SignalType.ConnectResponse, signal.connectionId, rtcConnection.localDescription.sdp, signal.networkId)
       )
-      this.armAcceptTimeout(connection, signal, respond)
+      if (connection.closed) return
+      if (!hasEmittedOpen) this.armAcceptTimeout(connection, signal, respond)
+      await connection.localCandidates.flush()
     } catch (err) {
+      if (connection.closed) return
       debug('Failed to signal answer:', err)
       this.signalError(respond, signal, ErrorCode.SignalingFailedToSend)
       connection.close('signalingfailed')
@@ -330,7 +402,7 @@ class Server extends EventEmitter {
         this.handleCandidate(signal, respond)
         break
       case SignalType.ConnectError:
-        this.connections.get(signal.connectionId)?.close(`connecterror:${signal.data}`)
+        this.handleConnectError(signal)
         break
     }
   }
@@ -357,6 +429,8 @@ class Server extends EventEmitter {
     debug('Closing server', reason)
     if (this._closed) return
     this._closed = true
+    for (const pending of this.pendingCandidates.values()) clearTimeout(pending.timer)
+    this.pendingCandidates.clear()
     for (const conn of this.connections.values()) {
       conn.close(reason)
     }

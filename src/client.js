@@ -121,7 +121,8 @@ class Client extends EventEmitter {
       return
     }
 
-    this._signalHandler(new SignalStructure(SignalType.ConnectError, this.connectionId, String(code), networkId))
+    Promise.resolve(this._signalHandler(new SignalStructure(SignalType.ConnectError, this.connectionId, String(code), networkId)))
+      .catch(err => debug('Failed to signal local error:', err))
   }
 
   clearNegotiationTimeouts () {
@@ -184,15 +185,14 @@ class Client extends EventEmitter {
   async handleCandidate (signal) {
     const rtcConnection = this.rtcConnection
     try {
-      if (!rtcConnection) {
+      if (!rtcConnection || !this.connection || this.connection.closed) {
         debug('No RTC connection, ignoring candidate')
         return
       }
 
       const candidate = { candidate: signal.data, sdpMid: '0', sdpMLineIndex: 0 }
 
-      await rtcConnection.addIceCandidate(candidate)
-      debug('Added remote ICE candidate')
+      await this.connection.remoteCandidates.push(() => rtcConnection.addIceCandidate(candidate))
     } catch (err) {
       if (this._closed || this.rtcConnection !== rtcConnection) return
       debug('Failed to add remote candidate:', err)
@@ -214,6 +214,15 @@ class Client extends EventEmitter {
       if (this._closed || this.rtcConnection !== rtcConnection) return
       debug('Failed to set remote description:', err)
       this.failNegotiation(signal.networkId, ErrorCode.FailedToSetRemoteDescription)
+      return
+    }
+
+    try {
+      await this.connection?.remoteCandidates?.flush()
+    } catch (err) {
+      if (this._closed || this.rtcConnection !== rtcConnection) return
+      debug('Failed to add queued candidate:', err)
+      this.failNegotiation(signal.networkId, ErrorCode.CandidateAdd)
     }
   }
 
@@ -242,12 +251,16 @@ class Client extends EventEmitter {
     const connection = this.connection
     const isCurrent = () => !this._closed && this.connection === connection && !connection.closed
 
-    rtcConnection.onicecandidate = (event) => {
+    rtcConnection.onicecandidate = async (event) => {
       if (!this.http && event.candidate && isCurrent()) {
         debug('Sending CandidateAdd to networkId:', this.serverNetworkId)
         const signal = new SignalStructure(SignalType.CandidateAdd, this.connectionId, event.candidate.candidate, this.serverNetworkId)
 
-        this._signalHandler(signal)
+        try {
+          await connection.localCandidates.push(() => this._signalHandler(signal))
+        } catch (err) {
+          if (isCurrent()) this.failNegotiation(this.serverNetworkId, ErrorCode.SignalingFailedToSend)
+        }
       }
     }
 
@@ -326,10 +339,12 @@ class Client extends EventEmitter {
       let sdp = localDesc.sdp
       if (this.identity) sdp = attachIdentity(sdp, this.identity)
 
-      this._signalHandler(
+      await this._signalHandler(
         new SignalStructure(SignalType.ConnectRequest, this.connectionId, sdp, this.serverNetworkId)
       )
+      if (isCurrent()) await connection.localCandidates.flush()
     } catch (err) {
+      if (!isCurrent()) return
       debug('Failed to signal offer:', err)
       this.failNegotiation(this.serverNetworkId, ErrorCode.SignalingFailedToSend)
       this.reportError(new Error(`Failed to signal offer: ${err.message}`))
